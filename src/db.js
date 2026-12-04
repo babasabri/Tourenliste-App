@@ -271,6 +271,65 @@ export async function fetchCustomers() {
   return data.map(customerFromDb);
 }
 
+// ------------------------------------------------------------ Ladestellen --
+// Eine Ladestelle = Kunde + Ort (Groß-/Kleinschreibung egal). Sie speichert die
+// Maut, die bei einer neuen Tour dieser Ladestelle vorgeschlagen wird. Die
+// Umsätze werden nicht gespeichert, sondern in der App aus den Touren berechnet.
+const ladestelleFromDb = (r) => ({
+  id: r.id,
+  kunde: r.kunde,
+  plz: nullToEmpty(r.plz),
+  ort: r.ort,
+  maut: r.maut === null || r.maut === undefined ? "" : Number(r.maut),
+  notiz: nullToEmpty(r.notiz),
+});
+
+export async function fetchLadestellen() {
+  const { data, error } = await supabase.from("ladestellen").select("*").order("kunde").order("ort");
+  if (error) throw error;
+  return data.map(ladestelleFromDb);
+}
+
+// Legt eine Ladestelle an; gibt es Kunde + Ort schon (Unique-Index), wird
+// still nichts getan.
+export async function ladestelleAnlegen(r) {
+  const { error } = await supabase.from("ladestellen").insert({
+    kunde: String(r.kunde).trim(),
+    plz: emptyToNull(r.plz === undefined || r.plz === null ? "" : String(r.plz).trim()),
+    ort: String(r.ort).trim(),
+    maut: emptyToNull(r.maut),
+    notiz: emptyToNull(r.notiz),
+  });
+  if (error && error.code !== "23505") throw error;
+}
+
+export async function ladestelleAendern(id, patch) {
+  const row = {};
+  if (patch.kunde !== undefined) row.kunde = String(patch.kunde).trim();
+  if (patch.plz !== undefined) row.plz = emptyToNull(String(patch.plz).trim());
+  if (patch.ort !== undefined) row.ort = String(patch.ort).trim();
+  if (patch.maut !== undefined) row.maut = emptyToNull(patch.maut);
+  if (patch.notiz !== undefined) row.notiz = emptyToNull(patch.notiz);
+  const { error } = await supabase.from("ladestellen").update(row).eq("id", id);
+  if (error) throw error;
+}
+
+export async function ladestelleLoeschen(id) {
+  const { error } = await supabase.from("ladestellen").delete().eq("id", id);
+  if (error) throw error;
+}
+
+// Schreibt Kunde/PLZ/Ort in den angegebenen Touren um (Umbenennen und
+// Zusammenführen von Ladestellen). Arbeitet über die Tour-IDs in Blöcken.
+export async function toursUmschreiben(ids, { kunde, plz, ort }) {
+  for (let i = 0; i < ids.length; i += 100) {
+    const { error } = await supabase.from("tours")
+      .update({ kunde, plz: emptyToNull(plz), ort })
+      .in("id", ids.slice(i, i + 100));
+    if (error) throw error;
+  }
+}
+
 // --------------------------------------------------------- Frachtbrief-Import --
 // Ruft die Supabase Edge Function "extract-frachtbrief" auf, die den
 // hochgeladenen Frachtbrief (PDF/Foto, base64) serverseitig per Anthropic-API
