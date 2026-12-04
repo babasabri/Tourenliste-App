@@ -3810,20 +3810,21 @@ export default function TourenApp() {
                             jede Block-Tabelle ihre Spaltenbreiten unabhängig vom Inhalt - lange Werte
                             (z. B. Kunde "Gadot Germany") verschieben dann die Spalten eines Blocks
                             gegenüber den anderen Blöcken ("Spalten verrutscht" zwischen den LKW-Blöcken). */}
-                        <table style={{ minWidth: 1350, tableLayout: "fixed", width: "100%" }}>
+                        <table style={{ minWidth: 1400, tableLayout: "fixed", width: "100%" }}>
                           <colgroup>
                             <col style={{ width: "7%" }} />
+                            <col style={{ width: "10%" }} />
                             <col style={{ width: "8%" }} />
-                            <col style={{ width: "11%" }} />
-                            <col style={{ width: "8%" }} />
+                            <col style={{ width: "4%" }} />
+                            <col style={{ width: "9%" }} />
                             <col style={{ width: "5%" }} />
                             <col style={{ width: "5%" }} />
                             <col style={{ width: "4%" }} />
                             <col style={{ width: "6%" }} />
+                            <col style={{ width: "4%" }} />
+                            <col style={{ width: "4%" }} />
                             <col style={{ width: "5%" }} />
                             <col style={{ width: "5%" }} />
-                            <col style={{ width: "6%" }} />
-                            <col style={{ width: "6%" }} />
                             <col style={{ width: "5%" }} />
                             <col style={{ width: "5%" }} />
                             <col style={{ width: "7%" }} />
@@ -3832,9 +3833,10 @@ export default function TourenApp() {
                           <thead>
                             <tr>
                               <th style={{ whiteSpace: "nowrap" }}>Datum</th>
-                              <th style={ellipsisCell}>Fahrer</th>
                               <th style={ellipsisCell}>Kunde</th>
                               <th style={ellipsisCell}>Auftrags-Nr.</th>
+                              <th style={{ whiteSpace: "nowrap" }}>PLZ</th>
+                              <th style={ellipsisCell}>Ort</th>
                               <th style={{ whiteSpace: "nowrap" }}>Ankunft</th>
                               <th style={{ whiteSpace: "nowrap" }}>Abfahrt</th>
                               <th style={{ textAlign: "right", whiteSpace: "nowrap" }}>KM</th>
@@ -3851,9 +3853,10 @@ export default function TourenApp() {
                               return (
                                 <tr key={t.id} onDoubleClick={() => openEdit(t)} style={{ cursor: "pointer", background: sc.bg }} title="Doppelklick zum Bearbeiten">
                                   <td className="mono" style={{ whiteSpace: "nowrap" }}>{formatDateDMY(t.datum)}</td>
-                                  <td className="ellipsis" style={ellipsisCell} title={t.fahrer}>{t.fahrer}</td>
                                   <td className="ellipsis" style={{ ...ellipsisCell, ...(t.andererAuftraggeber ? { color: OTHER_CLIENT_COLOR, fontWeight: 600 } : {}) }} title={t.andererAuftraggeber ? `${t.kunde} (anderer Auftraggeber)` : t.kunde}>{t.kunde}</td>
                                   <td className="mono ellipsis" style={ellipsisCell} title={t.auftragsNr}>{t.auftragsNr}</td>
+                                  <td className="mono" style={{ whiteSpace: "nowrap" }}>{t.plz}</td>
+                                  <td className="ellipsis" style={ellipsisCell} title={t.ort}>{t.ort}</td>
                                   <td className="mono" style={{ whiteSpace: "nowrap" }}>{t.ankunft}</td>
                                   <td className="mono" style={{ whiteSpace: "nowrap" }}>{t.abfahrt}</td>
                                   <td className="mono" style={{ textAlign: "right", whiteSpace: "nowrap" }}>{t.km ? Number(t.km).toLocaleString("de-DE") : "–"}</td>
