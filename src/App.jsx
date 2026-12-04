@@ -634,7 +634,8 @@ function lsNormName(s) {
     .split(/\s+/).filter((w) => w && !["gmbh", "ag", "kg", "co", "mbh", "ohg", "se", "ug", "und"].includes(w)).join(" ");
 }
 function lsNormOrt(s) {
-  return String(s || "").toLowerCase().replace(/[^a-z0-9äöüß]/g, "");
+  return String(s || "").toLowerCase().replace(/ß/g, "ss").replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue")
+    .replace(/[^a-z0-9]/g, "");
 }
 
 function LadestellenSeite({ ladestellen, tours, onChanged }) {
@@ -691,27 +692,26 @@ function LadestellenSeite({ ladestellen, tours, onChanged }) {
 
   const summe = rows.reduce((a, l) => a + l.s.umsatz, 0);
 
-  // Mögliche Dubletten: gleicher bereinigter Kundenname mit gleichem Ort bzw.
-  // gleicher PLZ, aber unterschiedlicher Schreibweise.
+  // Mögliche Dubletten: gleicher Kunde UND gleicher Ort, nur anders geschrieben
+  // (z. B. "Evonik" / "EVONIK" / "Evonik Industries" in Weiterstadt oder
+  // "Gross-gerau" / "Groß-Gerau"). Gleicher Kunde mit anderem Ort ist eine
+  // eigene Ladestelle und wird nie vorgeschlagen.
   const dubletten = useMemo(() => {
-    const maps = [new Map(), new Map()];
+    const map = new Map();
     ladestellen.forEach((l) => {
       const n = lsNormName(l.kunde);
-      if (!n) return;
-      const k1 = `${n}|${lsNormOrt(l.ort)}`;
-      const k2 = l.plz ? `${n}|${l.plz}` : null;
-      [k1, k2].forEach((k, i) => { if (k) { if (!maps[i].has(k)) maps[i].set(k, []); maps[i].get(k).push(l); } });
+      const o = lsNormOrt(l.ort);
+      if (!n || !o) return;
+      const k = `${n}|${o}`;
+      if (!map.has(k)) map.set(k, []);
+      map.get(k).push(l);
     });
-    const seen = new Set();
     const out = [];
-    maps.forEach((m) => m.forEach((arr) => {
+    map.forEach((arr) => {
       if (arr.length < 2) return;
-      const id = arr.map((a) => a.id).sort().join(",");
-      if (seen.has(id)) return;
-      seen.add(id);
       out.push(arr.map((a) => ({ ...a, s: stats.get(lsKey(a.kunde, a.ort)) || leer }))
         .sort((a, b) => b.s.alle - a.s.alle));
-    }));
+    });
     return out;
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ladestellen, stats]);
@@ -833,7 +833,7 @@ function LadestellenSeite({ ladestellen, tours, onChanged }) {
               <div style={{ flex: 1, minWidth: 260, fontSize: 12.5 }}>
                 {g.map((x, i) => (
                   <div key={x.id}>
-                    {i === 0 ? "Behalten: " : "→ wird zusammengeführt: "}<b>{x.kunde}</b> · {x.plz} {x.ort} <span style={{ color: TEXT_MUTED }}>({x.s.alle} Touren)</span>
+                    {i === 0 ? "Behalten: " : "→ wird zusammengeführt: "}<b>{x.kunde}</b> · {x.plz} {x.ort} <span style={{ color: TEXT_MUTED }}>({x.s.alle} {x.s.alle === 1 ? "Tour" : "Touren"})</span>
                   </div>
                 ))}
               </div>
@@ -951,7 +951,7 @@ function LadestellenSeite({ ladestellen, tours, onChanged }) {
               {mergeKandidaten.map((l) => (
                 <div key={l.id} onClick={() => setMergeZiel(l.id)}
                   style={{ padding: "8px 12px", fontSize: 12.5, cursor: "pointer", background: mergeZiel === l.id ? BG : "transparent", borderBottom: `1px solid ${BORDER}` }}>
-                  <b>{l.kunde}</b> · {l.plz} {l.ort} <span style={{ color: TEXT_MUTED }}>({(stats.get(lsKey(l.kunde, l.ort)) || leer).alle} Touren)</span>
+                  <b>{l.kunde}</b> · {l.plz} {l.ort} <span style={{ color: TEXT_MUTED }}>({(stats.get(lsKey(l.kunde, l.ort)) || leer).alle} {(stats.get(lsKey(l.kunde, l.ort)) || leer).alle === 1 ? "Tour" : "Touren"})</span>
                 </div>
               ))}
             </div>
