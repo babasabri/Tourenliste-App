@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import {
   BarChart, Bar, LineChart, Line, XAxis, YAxis, CartesianGrid,
   Tooltip, ResponsiveContainer, Cell,
@@ -576,7 +576,7 @@ function CustomerAutocomplete({ value, onChange, onSelect, customers, style }) {
   const [highlighted, setHighlighted] = useState(0);
 
   const q = (value || "").trim().toLowerCase();
-  const matches = q.length === 0 ? [] : customers.filter((c) => c.name.toLowerCase().includes(q)).slice(0, 8);
+  const matches = q.length === 0 ? [] : customers.filter((c) => `${c.name} ${c.ort || ""}`.toLowerCase().includes(q)).slice(0, 8);
 
   return (
     <div style={{ position: "relative" }}>
@@ -616,6 +616,375 @@ function CustomerAutocomplete({ value, onChange, onSelect, customers, style }) {
         </div>
       )}
     </div>
+  );
+}
+
+// ------------------------------------------------------------ Ladestellen --
+// Eine Ladestelle = Kunde + Ort. Seite zum Bearbeiten, Zusammenführen von
+// Dubletten, Löschen (nur ohne Touren), mit Umsätzen und der Maut, die bei
+// neuen Touren vorgeschlagen wird. Die Daten stehen in der Tabelle
+// "ladestellen"; Umsätze werden hier aus den Touren berechnet.
+function lsKey(kunde, ort) {
+  return `${(kunde || "").trim().toLowerCase()}|${(ort || "").trim().toLowerCase()}`;
+}
+
+// Für die Dubletten-Vorschläge: Rechtsformen und Satzzeichen ignorieren.
+function lsNormName(s) {
+  return String(s || "").toLowerCase().replace(/&/g, " und ").replace(/[^a-z0-9äöüß ]/g, " ")
+    .split(/\s+/).filter((w) => w && !["gmbh", "ag", "kg", "co", "mbh", "ohg", "se", "ug", "und"].includes(w)).join(" ");
+}
+function lsNormOrt(s) {
+  return String(s || "").toLowerCase().replace(/[^a-z0-9äöüß]/g, "");
+}
+
+function LadestellenSeite({ ladestellen, tours, onChanged }) {
+  const [q, setQ] = useState("");
+  const [jahr, setJahr] = useState("ALLE");
+  const [sort, setSort] = useState("kunde");
+  const [edit, setEdit] = useState(null);
+  const [merge, setMerge] = useState(null);
+  const [mergeSuche, setMergeSuche] = useState("");
+  const [mergeZiel, setMergeZiel] = useState("");
+  const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [fehler, setFehler] = useState("");
+  const [hinweis, setHinweis] = useState("");
+
+  const jahre = useMemo(() => {
+    const set = new Set();
+    tours.forEach((t) => { if (t.datum) set.add(String(t.datum).slice(0, 4)); });
+    return [...set].sort().reverse();
+  }, [tours]);
+
+  const stats = useMemo(() => {
+    const m = new Map();
+    tours.forEach((t) => {
+      const k = lsKey(t.kunde, t.ort);
+      let s = m.get(k);
+      if (!s) { s = { alle: 0, n: 0, umsatz: 0, last: "", lastMautDatum: "", lastMaut: null, ids: [] }; m.set(k, s); }
+      s.alle += 1;
+      s.ids.push(t.id);
+      if ((t.datum || "") > s.last) s.last = t.datum || "";
+      if (!t.andererAuftraggeber && Number(t.maut) > 0 && (t.datum || "") >= s.lastMautDatum) {
+        s.lastMautDatum = t.datum || ""; s.lastMaut = Number(t.maut);
+      }
+      if (jahr === "ALLE" || String(t.datum || "").slice(0, 4) === jahr) {
+        s.n += 1; s.umsatz += gesamt(t);
+      }
+    });
+    return m;
+  }, [tours, jahr]);
+
+  const leer = { alle: 0, n: 0, umsatz: 0, last: "", lastMaut: null, ids: [] };
+  const rows = useMemo(() => {
+    const ql = q.trim().toLowerCase();
+    let list = ladestellen.map((l) => ({ ...l, s: stats.get(lsKey(l.kunde, l.ort)) || leer }));
+    if (ql) list = list.filter((l) => `${l.kunde} ${l.plz} ${l.ort}`.toLowerCase().includes(ql));
+    const cmpName = (a, b) => a.kunde.localeCompare(b.kunde, "de") || a.ort.localeCompare(b.ort, "de");
+    if (sort === "umsatz") list.sort((a, b) => b.s.umsatz - a.s.umsatz || cmpName(a, b));
+    else if (sort === "touren") list.sort((a, b) => b.s.n - a.s.n || cmpName(a, b));
+    else if (sort === "letzte") list.sort((a, b) => (b.s.last || "").localeCompare(a.s.last || "") || cmpName(a, b));
+    else list.sort(cmpName);
+    return list;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ladestellen, stats, q, sort]);
+
+  const summe = rows.reduce((a, l) => a + l.s.umsatz, 0);
+
+  // Mögliche Dubletten: gleicher bereinigter Kundenname mit gleichem Ort bzw.
+  // gleicher PLZ, aber unterschiedlicher Schreibweise.
+  const dubletten = useMemo(() => {
+    const maps = [new Map(), new Map()];
+    ladestellen.forEach((l) => {
+      const n = lsNormName(l.kunde);
+      if (!n) return;
+      const k1 = `${n}|${lsNormOrt(l.ort)}`;
+      const k2 = l.plz ? `${n}|${l.plz}` : null;
+      [k1, k2].forEach((k, i) => { if (k) { if (!maps[i].has(k)) maps[i].set(k, []); maps[i].get(k).push(l); } });
+    });
+    const seen = new Set();
+    const out = [];
+    maps.forEach((m) => m.forEach((arr) => {
+      if (arr.length < 2) return;
+      const id = arr.map((a) => a.id).sort().join(",");
+      if (seen.has(id)) return;
+      seen.add(id);
+      out.push(arr.map((a) => ({ ...a, s: stats.get(lsKey(a.kunde, a.ort)) || leer }))
+        .sort((a, b) => b.s.alle - a.s.alle));
+    }));
+    return out;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ladestellen, stats]);
+
+  async function run(fn, okText) {
+    setBusy(true); setFehler(""); setHinweis("");
+    try {
+      await fn();
+      await onChanged();
+      if (okText) setHinweis(okText);
+      return true;
+    } catch (e) {
+      setFehler("Speichern fehlgeschlagen: " + (e && e.message ? e.message : e));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function saveMaut(l, wert) {
+    const v = String(wert).trim().replace(",", ".");
+    const neu = v === "" ? "" : Number(v);
+    if (neu !== "" && Number.isNaN(neu)) { setFehler("Maut muss eine Zahl sein."); return; }
+    if (neu === l.maut) return;
+    run(() => db.ladestelleAendern(l.id, { maut: neu }));
+  }
+
+  async function saveEdit() {
+    const e = edit;
+    if (!e.kunde.trim() || !e.ort.trim()) { setFehler("Kunde und Ort dürfen nicht leer sein."); return; }
+    const alt = ladestellen.find((l) => l.id === e.id);
+    const neuKey = lsKey(e.kunde, e.ort);
+    if (ladestellen.some((l) => l.id !== e.id && lsKey(l.kunde, l.ort) === neuKey)) {
+      setFehler(`"${e.kunde.trim()} · ${e.ort.trim()}" gibt es schon. Bitte stattdessen "Zusammenführen" benutzen.`);
+      return;
+    }
+    const ok = await run(async () => {
+      await db.ladestelleAendern(e.id, { kunde: e.kunde, plz: e.plz, ort: e.ort, notiz: e.notiz });
+      const geaendert = alt.kunde !== e.kunde.trim() || alt.ort !== e.ort.trim() || (alt.plz || "") !== e.plz.trim();
+      if (geaendert) {
+        const ids = (stats.get(lsKey(alt.kunde, alt.ort)) || leer).ids;
+        if (ids.length) await db.toursUmschreiben(ids, { kunde: e.kunde.trim(), plz: e.plz.trim(), ort: e.ort.trim() });
+      }
+    }, "Gespeichert.");
+    if (ok) setEdit(null);
+  }
+
+  async function doMerge(quelle, ziel) {
+    const ids = (stats.get(lsKey(quelle.kunde, quelle.ort)) || leer).ids;
+    return run(async () => {
+      if (ids.length) await db.toursUmschreiben(ids, { kunde: ziel.kunde, plz: ziel.plz, ort: ziel.ort });
+      if ((ziel.maut === "" || ziel.maut === null) && quelle.maut !== "" && quelle.maut !== null) {
+        await db.ladestelleAendern(ziel.id, { maut: quelle.maut });
+      }
+      await db.ladestelleLoeschen(quelle.id);
+    }, `Zusammengeführt: ${ids.length} ${ids.length === 1 ? "Tour" : "Touren"} jetzt bei "${ziel.kunde} · ${ziel.ort}".`);
+  }
+
+  async function dubletteZusammenfuehren(gruppe) {
+    const ziel = gruppe[0];
+    for (const quelle of gruppe.slice(1)) {
+      // eslint-disable-next-line no-await-in-loop
+      const ok = await doMerge(quelle, ziel);
+      if (!ok) break;
+    }
+  }
+
+  const mergeKandidaten = merge
+    ? ladestellen.filter((l) => l.id !== merge.id && (!mergeSuche.trim() || `${l.kunde} ${l.plz} ${l.ort}`.toLowerCase().includes(mergeSuche.trim().toLowerCase())))
+      .sort((a, b) => (lsNormName(b.kunde) === lsNormName(merge.kunde)) - (lsNormName(a.kunde) === lsNormName(merge.kunde)) || a.kunde.localeCompare(b.kunde, "de") || a.ort.localeCompare(b.ort, "de"))
+      .slice(0, 60)
+    : [];
+  const mergeZielObj = merge ? ladestellen.find((l) => l.id === mergeZiel) : null;
+
+  return (
+    <div>
+      <PageHeading icon={MapPin} title="Ladestellen" subtitle="Eine Ladestelle = Kunde + Ort. Umsätze, Maut-Vorschlag, Dubletten bereinigen" />
+
+      <div style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: 12, padding: "14px 18px", marginBottom: 14 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(170px, 1fr))", gap: 10 }}>
+          <div>
+            <label>Suche</label>
+            <input type="text" placeholder="Kunde, PLZ oder Ort …" value={q} onChange={(e) => setQ(e.target.value)} />
+          </div>
+          <div>
+            <label>Umsatz im Jahr</label>
+            <select value={jahr} onChange={(e) => setJahr(e.target.value)}>
+              <option value="ALLE">Alle Jahre</option>
+              {jahre.map((j) => <option key={j} value={j}>{j}</option>)}
+            </select>
+          </div>
+          <div>
+            <label>Sortieren nach</label>
+            <select value={sort} onChange={(e) => setSort(e.target.value)}>
+              <option value="kunde">Kunde A–Z</option>
+              <option value="umsatz">Umsatz (hoch zuerst)</option>
+              <option value="touren">Anzahl Touren</option>
+              <option value="letzte">Letzte Tour</option>
+            </select>
+          </div>
+        </div>
+        <div style={{ marginTop: 10, fontSize: 12.5, color: TEXT_MUTED }}>
+          {rows.length} von {ladestellen.length} Ladestellen · Umsatz <span className="mono" style={{ fontWeight: 600 }}>{euro(summe)}</span>
+        </div>
+      </div>
+
+      {fehler && (
+        <div style={{ marginBottom: 12, fontSize: 12.5, color: DANGER, background: DANGER_BG, borderRadius: 8, padding: "10px 14px" }}>{fehler}</div>
+      )}
+      {hinweis && (
+        <div style={{ marginBottom: 12, fontSize: 12.5, color: SUCCESS, background: "#E7F6EF", borderRadius: 8, padding: "10px 14px" }}>{hinweis}</div>
+      )}
+
+      {dubletten.length > 0 && (
+        <div style={{ background: WARN_BG, border: `1px solid ${BORDER}`, borderRadius: 12, padding: "12px 16px", marginBottom: 14 }}>
+          <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>Mögliche Dubletten ({dubletten.length})</div>
+          {dubletten.map((g) => (
+            <div key={g.map((x) => x.id).join(",")} style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap", padding: "6px 0", borderTop: `1px solid ${BORDER}` }}>
+              <div style={{ flex: 1, minWidth: 260, fontSize: 12.5 }}>
+                {g.map((x, i) => (
+                  <div key={x.id}>
+                    {i === 0 ? "Behalten: " : "→ wird zusammengeführt: "}<b>{x.kunde}</b> · {x.plz} {x.ort} <span style={{ color: TEXT_MUTED }}>({x.s.alle} Touren)</span>
+                  </div>
+                ))}
+              </div>
+              <button className="ghost" disabled={busy} onClick={() => dubletteZusammenfuehren(g)}>Zusammenführen</button>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: 12, overflow: "hidden" }}>
+        <div style={{ overflowX: "auto" }}>
+          <table>
+            <thead>
+              <tr>
+                <th>Kunde</th><th>PLZ</th><th>Ort</th>
+                <th style={{ textAlign: "right" }}>Touren</th>
+                <th style={{ textAlign: "right" }}>Umsatz</th>
+                <th>Letzte Tour</th>
+                <th style={{ textAlign: "right" }}>Maut (Vorschlag)</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.length === 0 && (
+                <tr><td colSpan={8} style={{ textAlign: "center", color: TEXT_MUTED, padding: 24 }}>Keine Ladestellen gefunden.</td></tr>
+              )}
+              {rows.map((l) => {
+                const abw = l.s.lastMaut !== null && l.maut !== "" && Math.abs(l.s.lastMaut - Number(l.maut)) > 0.004;
+                const fehltMaut = l.maut === "" && l.s.lastMaut !== null;
+                const confirming = confirmDeleteId === l.id;
+                return (
+                  <tr key={l.id} title={l.notiz || undefined}>
+                    <td style={{ fontWeight: 500 }}>{l.kunde}{l.notiz ? <span style={{ color: TEXT_MUTED, fontWeight: 400 }}> · {l.notiz}</span> : null}</td>
+                    <td className="mono">{l.plz}</td>
+                    <td>{l.ort}</td>
+                    <td className="mono" style={{ textAlign: "right" }}>{l.s.n}</td>
+                    <td className="mono" style={{ textAlign: "right" }}>{euro(l.s.umsatz)}</td>
+                    <td className="mono">{l.s.last ? formatDateDMY(l.s.last) : "–"}</td>
+                    <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                      <MautFeld key={l.id + ":" + l.maut} wert={l.maut} disabled={busy} onSave={(v) => saveMaut(l, v)} />
+                      {(abw || fehltMaut) && (
+                        <div style={{ fontSize: 11, color: TEXT_MUTED, marginTop: 3 }}>
+                          Letzte Tour: {euro(l.s.lastMaut)}{" "}
+                          <button type="button" className="ghost" style={{ padding: "1px 6px", fontSize: 11 }} disabled={busy}
+                            onClick={() => run(() => db.ladestelleAendern(l.id, { maut: l.s.lastMaut }))}>übernehmen</button>
+                        </div>
+                      )}
+                    </td>
+                    <td style={{ whiteSpace: "nowrap", textAlign: "right" }}>
+                      {confirming ? (
+                        <span style={{ fontSize: 12 }}>
+                          Löschen?{" "}
+                          <button className="ghost" style={{ padding: "3px 8px", color: DANGER }} disabled={busy}
+                            onClick={async () => { await run(() => db.ladestelleLoeschen(l.id), "Ladestelle gelöscht."); setConfirmDeleteId(null); }}>Ja</button>{" "}
+                          <button className="ghost" style={{ padding: "3px 8px" }} onClick={() => setConfirmDeleteId(null)}>Nein</button>
+                        </span>
+                      ) : (
+                        <>
+                          <button className="ghost" style={{ padding: "4px 8px" }} title="Bearbeiten" disabled={busy}
+                            onClick={() => { setFehler(""); setHinweis(""); setEdit({ id: l.id, kunde: l.kunde, plz: l.plz, ort: l.ort, notiz: l.notiz }); }}><Pencil size={13} /></button>{" "}
+                          <button className="ghost" style={{ padding: "4px 8px" }} title="Mit anderer Ladestelle zusammenführen" disabled={busy}
+                            onClick={() => { setFehler(""); setHinweis(""); setMerge(l); setMergeSuche(l.kunde); setMergeZiel(""); }}><Link2 size={13} /></button>{" "}
+                          <button className="ghost" style={{ padding: "4px 8px", opacity: l.s.alle > 0 ? 0.35 : 1 }} disabled={busy || l.s.alle > 0}
+                            title={l.s.alle > 0 ? `Hat ${l.s.alle} Touren - erst zusammenführen` : "Löschen"}
+                            onClick={() => setConfirmDeleteId(l.id)}><Trash2 size={13} /></button>
+                        </>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {edit && (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)", zIndex: 50, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}
+          onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) setEdit(null); }}>
+          <div style={{ background: CARD, borderRadius: 12, padding: 22, width: "100%", maxWidth: 440 }}>
+            <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 14 }}>Ladestelle bearbeiten</div>
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+              <div style={{ gridColumn: "1 / -1" }}><label>Kunde *</label>
+                <input value={edit.kunde} onChange={(e) => setEdit({ ...edit, kunde: e.target.value })} /></div>
+              <div><label>PLZ</label>
+                <input value={edit.plz} onChange={(e) => setEdit({ ...edit, plz: e.target.value })} /></div>
+              <div><label>Ort *</label>
+                <input value={edit.ort} onChange={(e) => setEdit({ ...edit, ort: e.target.value })} /></div>
+              <div style={{ gridColumn: "1 / -1" }}><label>Notiz</label>
+                <input value={edit.notiz} onChange={(e) => setEdit({ ...edit, notiz: e.target.value })} /></div>
+            </div>
+            <div style={{ fontSize: 11.5, color: TEXT_MUTED, marginTop: 10 }}>
+              Ändern von Kunde, PLZ oder Ort wird auch in allen Touren dieser Ladestelle übernommen.
+            </div>
+            {fehler && <div style={{ marginTop: 10, fontSize: 12.5, color: DANGER }}>{fehler}</div>}
+            <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
+              <button className="primary" disabled={busy} onClick={saveEdit}><Save size={15} /> Speichern</button>
+              <button className="ghost" disabled={busy} onClick={() => setEdit(null)}><X size={15} /> Abbrechen</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {merge && (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)", zIndex: 50, display: "flex", alignItems: "center", justifyContent: "center", padding: 16 }}
+          onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) setMerge(null); }}>
+          <div style={{ background: CARD, borderRadius: 12, padding: 22, width: "100%", maxWidth: 520, maxHeight: "90vh", overflowY: "auto" }}>
+            <div style={{ fontSize: 15, fontWeight: 600, marginBottom: 6 }}>Ladestelle zusammenführen</div>
+            <div style={{ fontSize: 12.5, marginBottom: 12 }}>
+              <b>{merge.kunde}</b> · {merge.plz} {merge.ort} ({(stats.get(lsKey(merge.kunde, merge.ort)) || leer).alle} Touren) wird aufgelöst. Wähle die Ladestelle, die <b>bleibt</b>:
+            </div>
+            <input type="text" placeholder="Suchen …" value={mergeSuche} onChange={(e) => setMergeSuche(e.target.value)} />
+            <div style={{ border: `1px solid ${BORDER}`, borderRadius: 8, marginTop: 8, maxHeight: 240, overflowY: "auto" }}>
+              {mergeKandidaten.length === 0 && <div style={{ padding: 12, fontSize: 12.5, color: TEXT_MUTED }}>Keine Treffer.</div>}
+              {mergeKandidaten.map((l) => (
+                <div key={l.id} onClick={() => setMergeZiel(l.id)}
+                  style={{ padding: "8px 12px", fontSize: 12.5, cursor: "pointer", background: mergeZiel === l.id ? BG : "transparent", borderBottom: `1px solid ${BORDER}` }}>
+                  <b>{l.kunde}</b> · {l.plz} {l.ort} <span style={{ color: TEXT_MUTED }}>({(stats.get(lsKey(l.kunde, l.ort)) || leer).alle} Touren)</span>
+                </div>
+              ))}
+            </div>
+            {mergeZielObj && (
+              <div style={{ marginTop: 12, fontSize: 12.5, background: WARN_BG, borderRadius: 8, padding: "10px 12px" }}>
+                Alle Touren von "{merge.kunde} · {merge.ort}" werden zu "{mergeZielObj.kunde} · {mergeZielObj.ort}". Die Ladestelle "{merge.kunde} · {merge.ort}" wird gelöscht.
+              </div>
+            )}
+            {fehler && <div style={{ marginTop: 10, fontSize: 12.5, color: DANGER }}>{fehler}</div>}
+            <div style={{ display: "flex", gap: 10, marginTop: 16 }}>
+              <button className="primary" disabled={busy || !mergeZielObj}
+                onClick={async () => { const ok = await doMerge(merge, mergeZielObj); if (ok) setMerge(null); }}>
+                <Link2 size={15} /> Zusammenführen
+              </button>
+              <button className="ghost" disabled={busy} onClick={() => setMerge(null)}><X size={15} /> Abbrechen</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Maut-Eingabefeld in der Ladestellen-Tabelle: speichert beim Verlassen des
+// Felds oder mit Enter.
+function MautFeld({ wert, onSave, disabled }) {
+  const [v, setV] = useState(wert === "" ? "" : String(wert));
+  return (
+    <input className="mono" type="text" inputMode="decimal" value={v} disabled={disabled}
+      style={{ width: 90, textAlign: "right" }}
+      onChange={(e) => setV(e.target.value)}
+      onBlur={() => onSave(v)}
+      onKeyDown={(e) => { if (e.key === "Enter") e.currentTarget.blur(); }} />
   );
 }
 
@@ -767,6 +1136,8 @@ export default function TourenApp() {
   const [confirmDeleteFleet, setConfirmDeleteFleet] = useState(null);
   const [drivers, setDrivers] = useState([]);
   const [customers, setCustomers] = useState([]);
+  const [ladestellen, setLadestellen] = useState([]);
+  const ladeSyncRef = useRef(false);
   const [newDriverName, setNewDriverName] = useState("");
   const [confirmDeleteDriver, setConfirmDeleteDriver] = useState(null);
   const [storageError, setStorageError] = useState("");
@@ -801,18 +1172,20 @@ export default function TourenApp() {
   useEffect(() => {
     (async () => {
       try {
-        const [t, f, ep, di, dr, cu] = await Promise.all([
+        const [t, f, ep, di, dr, cu, lad] = await Promise.all([
           db.fetchTours(),
           db.fetchFleet(),
           db.fetchEinsatzplan(),
           db.fetchDieselIndex(),
           db.fetchDrivers(),
           db.fetchCustomers(),
+          db.fetchLadestellen().catch(() => []),
         ]);
         setTours(t);
         setEinsatz(ep);
         setDieselIndex(di);
         setCustomers(cu);
+        setLadestellen(lad);
 
         // Fuhrpark/Fahrer: wenn in der Datenbank noch nichts steht, mit den
         // vorgegebenen Stammdaten vorbefüllen (statt leer zu starten) - genau
@@ -1140,6 +1513,21 @@ export default function TourenApp() {
     return matches.reduce((a, b) => (a.datum > b.datum ? a : b));
   }
 
+  // Ladestelle (Kunde + Ort) und der Maut-Vorschlag dafür: erst die in den
+  // Ladestellen hinterlegte Maut, sonst die Maut der letzten Tour; "" wenn
+  // nichts bekannt ist.
+  function ladestelleFor(kunde, ort) {
+    if (!kunde || !ort) return null;
+    const k = lsKey(kunde, ort);
+    return ladestellen.find((l) => lsKey(l.kunde, l.ort) === k) || null;
+  }
+  function mautVorschlag(kunde, plz, ort) {
+    const l = ladestelleFor(kunde, ort);
+    if (l && l.maut !== "" && l.maut !== null) return l.maut;
+    const last = lastTourFor(kunde, plz, ort);
+    return last && last.maut !== undefined && last.maut !== null ? last.maut : "";
+  }
+
   // Diesel-Index-Betrag für einen bestimmten Monat/Jahr - falls für denselben
   // Monat mehrere Einträge erfasst wurden (bewusst nie überschrieben, siehe
   // addDieselIndex), zählt der zuletzt erfasste (jüngstes created_at).
@@ -1288,7 +1676,7 @@ export default function TourenApp() {
     // tatsächlich verwendeten Namen zuverlässiger als reines Abschneiden von
     // Rechtsform-Zusätzen) - erst wenn kein bekannter Kunde als Präfix passt,
     // auf die Suffix-Heuristik zurückfallen (z.B. bei neuen Kunden).
-    const kundeKurz = matchKnownCustomerName(extracted.kunde, customers) || shortenKundeName(extracted.kunde);
+    const kundeKurz = matchKnownCustomerName(extracted.kunde, customerOptions) || shortenKundeName(extracted.kunde);
     setField("kunde", kundeKurz);
 
     // Bei Kunden mit mehreren bekannten Standorten (z. B. "Pollmeier") anhand
@@ -1334,9 +1722,9 @@ export default function TourenApp() {
     // deshalb wie im manuellen Formular aus der letzten Tour desselben
     // Kunden/Standorts übernehmen, hier aber direkt einfügen statt nur als
     // Vorschlagstext anzuzeigen (amber markiert, da eine Schätzung).
-    const mautTour = lastTourFor(kundeKurz, next.plz, next.ort);
-    if (mautTour && mautTour.maut !== undefined && mautTour.maut !== "") {
-      setField("maut", mautTour.maut);
+    const mautVor = mautVorschlag(kundeKurz, next.plz, next.ort);
+    if (mautVor !== "") {
+      setField("maut", mautVor);
       unsure.add("maut");
     }
 
@@ -2247,23 +2635,57 @@ export default function TourenApp() {
   // bereits in Touren vorkommen, aber (noch) nicht im Stamm stehen - so geht
   // kein Kunde verloren, auch wenn er nur einmal frei eingetippt wurde.
   const customerOptions = useMemo(() => {
-    const known = new Set(customers.map((c) => (c.name || "").trim().toLowerCase()));
+    const known = new Set(ladestellen.map((l) => lsKey(l.kunde, l.ort)));
     const extra = new Map();
     tours.forEach((t) => {
       const name = (t.kunde || "").trim();
       if (!name) return;
-      const key = name.toLowerCase();
+      const key = lsKey(name, t.ort);
       if (known.has(key)) return;
       const prev = extra.get(key);
       if (!prev || (t.datum || "") > (prev.datum || "")) {
         extra.set(key, { name, plz: t.plz || "", ort: t.ort || "", datum: t.datum || "" });
       }
     });
+    const fromLadestellen = ladestellen.map((l) => ({
+      id: l.id, name: l.kunde, plz: l.plz, ort: l.ort, defaultMaut: l.maut,
+    }));
     const fromTours = [...extra.entries()].map(([key, v]) => ({
       id: "tour:" + key, name: v.name, plz: v.plz, ort: v.ort, defaultMaut: "",
     }));
-    return [...customers, ...fromTours].sort((a, b) => a.name.localeCompare(b.name, "de"));
-  }, [customers, tours]);
+    return [...fromLadestellen, ...fromTours].sort((a, b) => a.name.localeCompare(b.name, "de") || (a.ort || "").localeCompare(b.ort || "", "de"));
+  }, [ladestellen, tours]);
+
+  // Neue Ladestellen automatisch anlegen: kommt in einer Tour (neu erfasst,
+  // importiert, aus dem Frachtbrief ...) ein Kunde + Ort vor, den es noch nicht
+  // gibt, wird die Ladestelle direkt gespeichert - mit der Maut dieser Tour
+  // als erstem Vorschlag (bei "Anderer Auftraggeber" ohne Maut).
+  useEffect(() => {
+    if (!loaded || ladeSyncRef.current) return;
+    const have = new Set(ladestellen.map((l) => lsKey(l.kunde, l.ort)));
+    const missing = new Map();
+    [...tours].sort((a, b) => (b.datum || "").localeCompare(a.datum || "")).forEach((t) => {
+      if (!(t.kunde || "").trim() || !(t.ort || "").trim()) return;
+      const k = lsKey(t.kunde, t.ort);
+      if (have.has(k) || missing.has(k)) return;
+      missing.set(k, { kunde: t.kunde, plz: t.plz, ort: t.ort, maut: t.andererAuftraggeber ? "" : t.maut });
+    });
+    if (missing.size === 0) return;
+    ladeSyncRef.current = true;
+    (async () => {
+      try {
+        for (const r of missing.values()) {
+          // eslint-disable-next-line no-await-in-loop
+          await db.ladestelleAnlegen(r);
+        }
+        setLadestellen(await db.fetchLadestellen());
+      } catch (e) {
+        console.error("Ladestellen konnten nicht angelegt werden", e);
+      } finally {
+        ladeSyncRef.current = false;
+      }
+    })();
+  }, [loaded, tours, ladestellen]);
 
   // "Neue Tour": Kunde gewählt -> alle kundenspezifischen Felder aus dem
   // LETZTEN Auftrag dieses Kunden übernehmen. Bewusst NICHT übernommen (bleiben
@@ -2273,7 +2695,7 @@ export default function TourenApp() {
   // wird mit dem Diesel-Index des Tourmonats neu berechnet (falls KM und Datum
   // vorhanden), sonst der Wert der letzten Tour übernommen.
   function fillFormFromCustomer(f, c) {
-    const last = lastTourFor(c.name);
+    const last = lastTourFor(c.name, c.plz, c.ort);
     if (!last) {
       return {
         last: null,
@@ -2299,7 +2721,8 @@ export default function TourenApp() {
     } else {
       next = {
         ...next, km: v(last.km), adr: v(last.adr), multistop: v(last.multistop),
-        maut: v(last.maut), diesel: v(last.diesel),
+        maut: c.defaultMaut !== "" && c.defaultMaut !== null && c.defaultMaut !== undefined ? c.defaultMaut : v(last.maut),
+        diesel: v(last.diesel),
       };
       const d = calcDiesel(next.km, next.datum);
       if (d !== "") next.diesel = d;
@@ -2463,8 +2886,8 @@ export default function TourenApp() {
               <label>
                 {lbl}
                 {hint && !form.andererAuftraggeber && <span style={{ color: TEXT_MUTED }}> · {hint}</span>}
-                {key === "maut" && lastTour && lastTour.maut !== undefined && lastTour.maut !== "" && (
-                  <span style={{ color: TEXT_MUTED }}> · Vorschlag: {euro(lastTour.maut)}</span>
+                {key === "maut" && mautVorschlag(form.kunde, form.plz, form.ort) !== "" && (
+                  <span style={{ color: TEXT_MUTED }}> · Vorschlag: {euro(mautVorschlag(form.kunde, form.plz, form.ort))}</span>
                 )}
               </label>
               <input type="number" value={form[key]} disabled={locked} style={lockStyle(locked)} onChange={(e) => setForm({ ...form, [key]: e.target.value })} />
@@ -2508,6 +2931,7 @@ export default function TourenApp() {
     { id: "eingang", label: eingangNeu > 0 ? `Frachtbrief-Eingang (${eingangNeu})` : "Frachtbrief-Eingang", icon: Inbox },
     { id: "wochenkontrolle", label: "Wochen-Kontrolle", icon: ListChecks },
     { id: "touren", label: "Touren", icon: Truck },
+    { id: "ladestellen", label: "Ladestellen", icon: MapPin },
     { id: "suche", label: "Suche", icon: SearchIcon },
     { id: "reklamationen", label: "Reklamationen", icon: AlertTriangle },
     { id: "gutschriften", label: "Gutschriften", icon: Receipt },
@@ -3997,6 +4421,18 @@ export default function TourenApp() {
               </div>
             )}
           </div>
+        )}
+
+        {tab === "ladestellen" && (
+          <LadestellenSeite
+            ladestellen={ladestellen}
+            tours={tours}
+            onChanged={async () => {
+              const [l, t] = await Promise.all([db.fetchLadestellen(), db.fetchTours()]);
+              setLadestellen(l);
+              setTours(t);
+            }}
+          />
         )}
 
         {tab === "stamm" && (
