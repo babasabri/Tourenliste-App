@@ -3148,10 +3148,36 @@ export default function TourenApp() {
                   <input type="date" value={dashFilters.bis} onChange={(e) => setDashFilters({ ...dashFilters, bis: e.target.value })} />
                 </div>
               </div>
-              <button className="ghost" style={{ marginTop: 10 }}
-                onClick={() => setDashFilters({ jahr: "ALLE", lkw: "ALLE", fahrer: "ALLE", monat: "ALLE", kw: "ALLE", von: "", bis: "" })}>
-                Filter zurücksetzen
-              </button>
+              <div style={{ display: "flex", gap: 8, marginTop: 10, flexWrap: "wrap" }}>
+                {(() => {
+                  // Schnellauswahl: immer vom heutigen Tag bzw. der aktuellen Woche (Mo-So) aus
+                  // gerechnet. Setzt Von/Bis und leert Jahr/Monat/KW; LKW/Fahrer bleiben erhalten.
+                  const heute = new Date();
+                  const heuteIso = toLocalISODate(heute);
+                  const wDay = (heute.getDay() + 6) % 7;
+                  const mo = toLocalISODate(new Date(heute.getFullYear(), heute.getMonth(), heute.getDate() - wDay));
+                  const so = toLocalISODate(new Date(heute.getFullYear(), heute.getMonth(), heute.getDate() - wDay + 6));
+                  const schnell = [
+                    { label: "Heute", von: heuteIso, bis: heuteIso },
+                    { label: "Diese Woche", von: mo, bis: so },
+                  ];
+                  return schnell.map((q) => {
+                    const aktiv = dashFilters.von === q.von && dashFilters.bis === q.bis &&
+                      dashFilters.jahr === "ALLE" && dashFilters.monat === "ALLE" && dashFilters.kw === "ALLE";
+                    return (
+                      <button key={q.label} className="ghost"
+                        style={aktiv ? { background: MARINE, color: "#fff", borderColor: MARINE } : undefined}
+                        onClick={() => setDashFilters({ ...dashFilters, jahr: "ALLE", monat: "ALLE", kw: "ALLE", von: q.von, bis: q.bis })}>
+                        {q.label}
+                      </button>
+                    );
+                  });
+                })()}
+                <button className="ghost"
+                  onClick={() => setDashFilters({ jahr: "ALLE", lkw: "ALLE", fahrer: "ALLE", monat: "ALLE", kw: "ALLE", von: "", bis: "" })}>
+                  Filter zurücksetzen
+                </button>
+              </div>
             </div>
 
             <div className="dash-kpi-grid" style={{ display: "grid", gridTemplateColumns: "repeat(5, 1fr)", gap: 14, marginBottom: 16 }}>
