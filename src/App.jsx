@@ -2510,26 +2510,40 @@ export default function TourenApp() {
       .sort((a, b) => b.umsatz - a.umsatz);
   }, [dashTours]);
 
-  // Prüft, ob eine Einsatzplan-Woche (Jahr/KW) in den aktuell gewählten
-  // Dashboard-Zeitraum fällt - analog zur Datumsfilterung von dashTours, nur
-  // eben auf Wochenbasis (eine Woche hat kein einzelnes Datum, daher wird der
-  // Monatsfilter auf Montag ODER Sonntag der Woche geprüft, falls die Woche
-  // über einen Monatswechsel läuft; von/bis werden per Bereichsüberlappung
-  // geprüft, damit auch eine Woche zählt, die den Filterzeitraum nur teilweise
-  // überdeckt).
-  function weekInDashRange(jahr, kw) {
-    if (dashFilters.jahr !== "ALLE" && String(jahr) !== dashFilters.jahr) return false;
-    if (dashFilters.kw !== "ALLE" && kw !== Number(dashFilters.kw)) return false;
+  // Anteil einer Einsatzplan-Woche (Jahr/KW), der in den gewählten Dashboard-
+  // Zeitraum fällt (0 = gar nicht, 1 = komplett). Die Tacho-KM liegen nur pro
+  // Woche vor. Liegt die Woche nur teilweise im Zeitraum (z. B. Von/Bis mitten
+  // in der Woche oder Monatswechsel), wird nicht die ganze Woche gezählt,
+  // sondern der Anteil: bevorzugt nach den Tour-KM des LKW an den Tagen im
+  // Zeitraum, sonst nach der Anzahl der Tage.
+  function weekShareInDashRange(jahr, kw, lkw) {
     const monday = isoWeekMonday(jahr, kw);
-    const sunday = new Date(monday.getTime() + 6 * 86400000);
-    if (dashFilters.monat !== "ALLE") {
-      const mMonday = monday.getMonth() + 1;
-      const mSunday = sunday.getMonth() + 1;
-      if (Number(dashFilters.monat) !== mMonday && Number(dashFilters.monat) !== mSunday) return false;
+    const hasFilter = dashFilters.jahr !== "ALLE" || dashFilters.monat !== "ALLE" ||
+      dashFilters.kw !== "ALLE" || dashFilters.von || dashFilters.bis;
+    const tage = [];
+    for (let i = 0; i < 7; i++) {
+      const d = toLocalISODate(new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + i));
+      let ok = true;
+      if (dashFilters.jahr !== "ALLE" && d.slice(0, 4) !== dashFilters.jahr) ok = false;
+      else if (dashFilters.monat !== "ALLE" && Number(d.slice(5, 7)) !== Number(dashFilters.monat)) ok = false;
+      else if (dashFilters.kw !== "ALLE" && isoWeek(d) !== Number(dashFilters.kw)) ok = false;
+      else if (dashFilters.von && d < dashFilters.von) ok = false;
+      else if (dashFilters.bis && d > dashFilters.bis) ok = false;
+      tage.push({ d, ok });
     }
-    if (dashFilters.von && toLocalISODate(sunday) < dashFilters.von) return false;
-    if (dashFilters.bis && toLocalISODate(monday) > dashFilters.bis) return false;
-    return true;
+    const drin = tage.filter((x) => x.ok).length;
+    if (!hasFilter || drin === 7) return 1;
+    if (drin === 0) return 0;
+    const wochenTage = new Set(tage.map((x) => x.d));
+    const zeitraumTage = new Set(tage.filter((x) => x.ok).map((x) => x.d));
+    let kmWoche = 0, kmDrin = 0;
+    tours.forEach((t) => {
+      if (t.lkw !== lkw || !t.datum || !wochenTage.has(t.datum)) return;
+      const km = Number(t.km) || 0;
+      kmWoche += km;
+      if (zeitraumTage.has(t.datum)) kmDrin += km;
+    });
+    return kmWoche > 0 ? kmDrin / kmWoche : drin / 7;
   }
 
   // Gefahrene KM je LKW im gewählten Dashboard-Zeitraum (Woche/Monat/Jahr/
@@ -2542,14 +2556,15 @@ export default function TourenApp() {
     einsatz.forEach((e) => {
       if (dashFilters.lkw !== "ALLE" && e.lkw !== dashFilters.lkw) return;
       if (dashFilters.fahrer !== "ALLE" && e.fahrer !== dashFilters.fahrer) return;
-      if (!weekInDashRange(e.jahr, e.kw)) return;
+      const anteil = weekShareInDashRange(e.jahr, e.kw, e.lkw);
+      if (anteil <= 0) return;
       const startKm = computeStartKm(e.jahr, e.kw, e.lkw);
       const endKm = e.endKm !== undefined && e.endKm !== "" && e.endKm !== null ? Number(e.endKm) : null;
       if (startKm === null || endKm === null) return;
-      map[e.lkw] = (map[e.lkw] || 0) + (endKm - startKm);
+      map[e.lkw] = (map[e.lkw] || 0) + (endKm - startKm) * anteil;
     });
     return map;
-  }, [einsatz, fleet, dashFilters]);
+  }, [einsatz, fleet, dashFilters, tours]);
 
   // Gesamt-KM im Dashboard-Zeitraum (Summe der Wochen-KM aller LKW laut
   // Einsatzplan) + Umsatz pro KM, wie in der Excel-Dashboard-Kopfzeile.
