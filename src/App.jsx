@@ -4319,11 +4319,11 @@ export default function TourenApp() {
                           <tbody>
                             {b.touren.map((t) => {
                               const sc = statusColors(t.status);
-                              // Jeder zweite Fahrtag (nicht Kalendertag) in Blau, dazwischen schwarz
+                              // Datum jedes zweiten Fahrtags (nicht Kalendertag) in Blau, dazwischen schwarz
                               const tagBlau = (b.tagNr[t.datum] || 0) % 2 === 1;
                               return (
-                                <tr key={t.id} onDoubleClick={() => openEdit(t)} style={{ cursor: "pointer", background: sc.bg, ...(tagBlau ? { color: "#1D4ED8", fontWeight: 600 } : {}) }} title="Doppelklick zum Bearbeiten">
-                                  <td className="mono" style={{ whiteSpace: "nowrap" }}>{formatDateDMY(t.datum)}</td>
+                                <tr key={t.id} onDoubleClick={() => openEdit(t)} style={{ cursor: "pointer", background: sc.bg }} title="Doppelklick zum Bearbeiten">
+                                  <td className="mono" style={{ whiteSpace: "nowrap", ...(tagBlau ? { color: "#1D4ED8", fontWeight: 600 } : {}) }}>{formatDateDMY(t.datum)}</td>
                                   <td className="ellipsis" style={{ ...ellipsisCell, ...(t.andererAuftraggeber ? { color: OTHER_CLIENT_COLOR, fontWeight: 600 } : {}) }} title={t.andererAuftraggeber ? `${t.kunde} (anderer Auftraggeber)` : t.kunde}>{t.kunde}</td>
                                   <td className="mono ellipsis" style={ellipsisCell} title={t.auftragsNr}>{t.auftragsNr}</td>
                                   <td className="mono" style={{ whiteSpace: "nowrap" }}>{t.plz}</td>
