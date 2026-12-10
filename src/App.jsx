@@ -2414,7 +2414,11 @@ export default function TourenApp() {
       touren.forEach((t) => { if (t.datum) tage.add(t.datum); });
       const einsatztage = tage.size;
       const proTag = einsatztage ? summe / einsatztage : 0;
-      return { plate: f.plate, fahrer, status, touren, summe, startKm, endKm, wochenKm, einsatztage, proTag };
+      // Laufende Nummer je Tag mit Touren (in Datumsreihenfolge): damit lässt sich
+      // die Schriftfarbe pro Fahrtag abwechseln, auch wenn dazwischen Tage ohne Tour liegen.
+      const tagNr = {};
+      touren.forEach((t) => { if (t.datum && !(t.datum in tagNr)) tagNr[t.datum] = Object.keys(tagNr).length; });
+      return { plate: f.plate, fahrer, status, touren, summe, startKm, endKm, wochenKm, einsatztage, proTag, tagNr };
     });
   }, [tours, fleet, einsatz, epJahr, epKw]);
 
@@ -4315,8 +4319,10 @@ export default function TourenApp() {
                           <tbody>
                             {b.touren.map((t) => {
                               const sc = statusColors(t.status);
+                              // Jeder zweite Fahrtag (nicht Kalendertag) in dunklem Grün, dazwischen schwarz
+                              const tagGruen = (b.tagNr[t.datum] || 0) % 2 === 1;
                               return (
-                                <tr key={t.id} onDoubleClick={() => openEdit(t)} style={{ cursor: "pointer", background: sc.bg }} title="Doppelklick zum Bearbeiten">
+                                <tr key={t.id} onDoubleClick={() => openEdit(t)} style={{ cursor: "pointer", background: sc.bg, ...(tagGruen ? { color: "#0A6B1F", fontWeight: 600 } : {}) }} title="Doppelklick zum Bearbeiten">
                                   <td className="mono" style={{ whiteSpace: "nowrap" }}>{formatDateDMY(t.datum)}</td>
                                   <td className="ellipsis" style={{ ...ellipsisCell, ...(t.andererAuftraggeber ? { color: OTHER_CLIENT_COLOR, fontWeight: 600 } : {}) }} title={t.andererAuftraggeber ? `${t.kunde} (anderer Auftraggeber)` : t.kunde}>{t.kunde}</td>
                                   <td className="mono ellipsis" style={ellipsisCell} title={t.auftragsNr}>{t.auftragsNr}</td>
