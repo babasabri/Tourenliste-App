@@ -1098,11 +1098,6 @@ export default function TourenApp() {
   // (Klick auf "Status ändern" neben "Bearbeiten") - ohne das volle
   // Bearbeiten-Fenster zu öffnen.
   const [quickStatusId, setQuickStatusId] = useState(null);
-  // Touren-Tab: Monatsfilter oberhalb der Liste.
-  const [tourenMonat, setTourenMonat] = useState("ALLE");
-  // Touren-Tab: weitere Filter (Datum von/bis, KW, Kunde, Kennzeichen, Status, Fahrer).
-  const TOUREN_FILTER_LEER = { von: "", bis: "", kw: "ALLE", kunde: "", lkw: "ALLE", status: "ALLE", fahrer: "ALLE" };
-  const [tourenFilter, setTourenFilter] = useState(TOUREN_FILTER_LEER);
   const [dashFilters, setDashFilters] = useState({
     jahr: "ALLE", lkw: "ALLE", fahrer: "ALLE", monat: "ALLE", kw: "ALLE",
     von: "", bis: "",
@@ -2276,43 +2271,6 @@ export default function TourenApp() {
     return { offen: build("Offen"), reklamiert: build("Reklamiert"), teil: build("Teilabgerechnet") };
   }, [tours]);
 
-  // Touren-Tab: Liste inkl. Monatsfilter, neueste zuerst.
-  const tourenList = useMemo(() => {
-    const f = tourenFilter;
-    const kundeQ = f.kunde.trim().toLowerCase();
-    return tours
-      .filter((t) => {
-        if (tourenMonat !== "ALLE" && Number((t.datum || "").slice(5, 7)) !== Number(tourenMonat)) return false;
-        if (f.von && (!t.datum || t.datum < f.von)) return false;
-        if (f.bis && (!t.datum || t.datum > f.bis)) return false;
-        if (f.kw !== "ALLE" && `${isoWeekYear(t.datum)}-${isoWeek(t.datum)}` !== f.kw) return false;
-        if (kundeQ && !(t.kunde || "").toLowerCase().includes(kundeQ)) return false;
-        if (f.lkw !== "ALLE" && t.lkw !== f.lkw) return false;
-        if (f.status !== "ALLE" && t.status !== f.status) return false;
-        if (f.fahrer !== "ALLE" && t.fahrer !== f.fahrer) return false;
-        return true;
-      })
-      .slice()
-      .sort((a, b) => (b.datum || "").localeCompare(a.datum || ""));
-  }, [tours, tourenMonat, tourenFilter]);
-
-  const tourenFilterAktiv = tourenMonat !== "ALLE" || JSON.stringify(tourenFilter) !== JSON.stringify(TOUREN_FILTER_LEER);
-  const tourenSumme = useMemo(() => tourenList.reduce((s, t) => s + gesamt(t), 0), [tourenList]);
-  // KW-Auswahl: nur Kalenderwochen, in denen Touren existieren (neueste zuerst);
-  // mit Jahr, sobald Touren aus mehreren Jahren vorliegen.
-  const tourenKwOptions = useMemo(() => {
-    const m = new Map();
-    tours.forEach((t) => {
-      if (!t.datum) return;
-      const j = isoWeekYear(t.datum), w = isoWeek(t.datum);
-      m.set(`${j}-${w}`, { j, w });
-    });
-    const mehrereJahre = new Set(Array.from(m.values()).map((x) => x.j)).size > 1;
-    return Array.from(m.entries())
-      .sort((a, b) => b[1].j - a[1].j || b[1].w - a[1].w)
-      .map(([value, x]) => ({ value, label: mehrereJahre ? `KW ${x.w} / ${x.j}` : `KW ${x.w}` }));
-  }, [tours]);
-
   const years = useMemo(() => {
     const s = new Set(tours.map((t) => (t.datum || "").slice(0, 4)).filter(Boolean));
     return Array.from(s).sort();
@@ -2949,7 +2907,6 @@ export default function TourenApp() {
     { id: "neu", label: "Neue Tour", icon: PlusCircle },
     { id: "eingang", label: eingangNeu > 0 ? `Frachtbrief-Eingang (${eingangNeu})` : "Frachtbrief-Eingang", icon: Inbox },
     { id: "wochenkontrolle", label: "Wochen-Kontrolle", icon: ListChecks },
-    { id: "touren", label: "Touren", icon: Truck },
     { id: "ladestellen", label: "Ladestellen", icon: MapPin },
     { id: "suche", label: "Suche", icon: SearchIcon },
     { id: "reklamationen", label: "Reklamationen", icon: AlertTriangle },
@@ -3327,137 +3284,6 @@ export default function TourenApp() {
                   <Line type="monotone" dataKey="umsatz" stroke={AMBER} strokeWidth={2.5} dot={{ r: 3, fill: AMBER }} />
                 </LineChart>
               </ResponsiveContainer>
-            </div>
-          </div>
-        )}
-
-        {tab === "touren" && (
-          <div>
-            <PageHeading icon={Truck} title="Touren" subtitle="Alle erfassten Touren" />
-            <div style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: 12, padding: "14px 18px", marginBottom: 14 }}>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10 }}>
-                <div>
-                  <label>Datum von</label>
-                  <input type="date" value={tourenFilter.von} onChange={(e) => setTourenFilter({ ...tourenFilter, von: e.target.value })} />
-                </div>
-                <div>
-                  <label>Datum bis</label>
-                  <input type="date" value={tourenFilter.bis} onChange={(e) => setTourenFilter({ ...tourenFilter, bis: e.target.value })} />
-                </div>
-                <div>
-                  <label>Monat</label>
-                  <select value={tourenMonat} onChange={(e) => setTourenMonat(e.target.value)}>
-                    <option value="ALLE">Alle</option>
-                    {MONTHS.map((m, i) => <option key={m} value={i + 1}>{m}</option>)}
-                  </select>
-                </div>
-                <div>
-                  <label>KW</label>
-                  <select value={tourenFilter.kw} onChange={(e) => setTourenFilter({ ...tourenFilter, kw: e.target.value })}>
-                    <option value="ALLE">Alle</option>
-                    {tourenKwOptions.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
-                  </select>
-                </div>
-                <div>
-                  <label>Kunde</label>
-                  <input type="text" placeholder="Name enthält…" value={tourenFilter.kunde}
-                    onChange={(e) => setTourenFilter({ ...tourenFilter, kunde: e.target.value })} />
-                </div>
-                <div>
-                  <label>Kennzeichen</label>
-                  <select value={tourenFilter.lkw} onChange={(e) => setTourenFilter({ ...tourenFilter, lkw: e.target.value })}>
-                    <option value="ALLE">Alle</option>
-                    {fleet.map((f) => <option key={f.plate} value={f.plate}>{f.plate}</option>)}
-                  </select>
-                </div>
-                <div>
-                  <label>Status</label>
-                  <select value={tourenFilter.status} onChange={(e) => setTourenFilter({ ...tourenFilter, status: e.target.value })}>
-                    <option value="ALLE">Alle</option>
-                    <option value="Offen">Offen</option>
-                    <option value="Reklamiert">Reklamiert</option>
-                    <option value="Teilabgerechnet">Teilabgerechnet</option>
-                    <option value="Abgerechnet">Abgerechnet</option>
-                  </select>
-                </div>
-                <div>
-                  <label>Fahrer</label>
-                  <select value={tourenFilter.fahrer} onChange={(e) => setTourenFilter({ ...tourenFilter, fahrer: e.target.value })}>
-                    <option value="ALLE">Alle</option>
-                    {allDrivers.map((d) => <option key={d} value={d}>{d}</option>)}
-                  </select>
-                </div>
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 14, marginTop: 10, flexWrap: "wrap" }}>
-                <button className="ghost" disabled={!tourenFilterAktiv}
-                  onClick={() => { setTourenMonat("ALLE"); setTourenFilter(TOUREN_FILTER_LEER); }}>
-                  Filter zurücksetzen
-                </button>
-                <span style={{ fontSize: 12.5, color: TEXT_MUTED }}>
-                  {tourenList.length} von {tours.length} Touren · Summe <span className="mono" style={{ fontWeight: 600 }}>{euro(tourenSumme)}</span>
-                </span>
-              </div>
-            </div>
-            <div style={{ background: CARD, border: `1px solid ${BORDER}`, borderRadius: 12, overflow: "hidden" }}>
-              <div style={{ overflowX: "auto" }}>
-              <table>
-                <thead>
-                  <tr>
-                    <th>Datum</th><th>KW</th><th>LKW</th><th>Fahrer</th><th>Kunde</th>
-                    <th>Auftrags-Nr.</th>
-                    <th style={{ textAlign: "right" }}>KM</th>
-                    {COSTFIELDS.map((k) => <th key={k} style={{ textAlign: "right" }}>{COSTFIELD_LABELS[k]}</th>)}
-                    <th style={{ textAlign: "right" }}>Gesamt</th>
-                    <th>Status</th><th>Gutschrift</th><th></th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {tourenList.length === 0 && (
-                    <tr><td colSpan={18} style={{ textAlign: "center", color: TEXT_MUTED, padding: 24 }}>
-                      {tourenFilterAktiv ? "Keine Touren für diese Filter." : "Noch keine Touren erfasst."}
-                    </td></tr>
-                  )}
-                  {tourenList.map((t) => {
-                    const sc = statusColors(t.status);
-                    return (
-                      <tr key={t.id} onDoubleClick={() => openEdit(t)} style={{ cursor: "pointer", background: sc.bg }} title="Doppelklick zum Bearbeiten">
-                        <td className="mono">{formatDateDMY(t.datum)}</td>
-                        <td className="mono">{isoWeek(t.datum) ?? "–"}</td>
-                        <td className="mono">{t.lkw}</td>
-                        <td>{t.fahrer}</td>
-                        <td {...kundeCellProps(t)}>{t.kunde}</td>
-                        <td className="mono">{t.auftragsNr}</td>
-                        <td className="mono" style={{ textAlign: "right" }}>{t.km ? Number(t.km).toLocaleString("de-DE") : "–"}</td>
-                        {COSTFIELDS.map((k) => (
-                          <td key={k} className="mono" style={{ textAlign: "right" }}>{euro(t[k])}</td>
-                        ))}
-                        <td className="mono" style={{ textAlign: "right", fontWeight: 700 }}>{euro(gesamt(t))}</td>
-                        <td>
-                          <span style={{ color: sc.text, fontSize: 12, fontWeight: 700 }}>
-                            {t.status}
-                          </span>
-                        </td>
-                        <td style={{ fontSize: 11.5, color: TEXT_MUTED }}>
-                          {t.gutschriftNr ? (
-                            <span className="mono" title={t.gutschriftDatum ? `vom ${formatDateDMY(t.gutschriftDatum)}` : undefined}>
-                              {t.gutschriftNr}
-                            </span>
-                          ) : "–"}
-                          {t.status === "Teilabgerechnet" && (
-                            <div style={{ fontSize: 10.5, color: "#0B3D6B" }}>offen {euro(offenBetrag(t))}</div>
-                          )}
-                        </td>
-                        <td>
-                          <button className="ghost" onClick={() => openEdit(t)} style={{ padding: "4px 8px" }}>
-                            <Pencil size={13} />
-                          </button>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-              </div>
             </div>
           </div>
         )}
